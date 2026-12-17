@@ -1666,6 +1666,13 @@
     "testHttp": "{message} (HTTP {status})",
     "testWait": "Please wait {seconds}s before testing this model again.",
     "testSnippetLabel": "Reply",
-    "footer": "Sources: /api/keys, /api/fallback, /api/fallback/routing, /api/analytics/by-model, /api/fallback/rate-limit-usage. Routing scores are live 0–1 values; a small sample is only a hint. The catalog does not include public benchmarks such as MMLU or SWE-bench."
+    "footer": "Sources: /api/keys, /api/fallback, /api/fallback/routing, /api/analytics/by-model, /api/fallback/rate-limit-usage. Routing scores are live 0–1 values; a small sample is only a hint. The catalog does not include public benchmarks such as MMLU or SWE-bench.",
+    "profilesLabel": "Profiles",
+    "profileAll": "All",
+    "profileFilterAria": "Show models in {name}. Strategy {strategy}. {count} enabled models.",
+    "profileTestsHint": "Filter the list to a custom profile, or test its auto:<name> router with your saved keys.",
+    "profileTestsLabel": "Virtual routers",
+    "profileTestAria": "Test {model}",
+    "profileTestHttp": "HTTP {status}"
   }
 }

@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
-import type { ChatMessage, Platform } from '@freellmapi/shared/types.js';
+import type { Platform } from '@freellmapi/shared/types.js';
 import { getDb } from '../db/index.js';
 import { getProvider, hasProvider } from '../providers/index.js';
 import { deleteUnusedCustomEndpointKey } from '../lib/custom-provider-cleanup.js';
@@ -19,35 +19,21 @@ import { getActiveProfileId, ensureModelInProfiles } from '../services/profile-m
 import { endpointScopeForBaseUrl, endpointScopeOfKey, qualifiedModelMemberId } from '../lib/endpoint-scope.js';
 import { clearCustomModelTombstone, recordCustomModelTombstone } from '../services/custom-model-tombstone.js';
 import { customModelSeed } from '../services/custom-model-seed.js';
-import { routePinnedModel, diagnosePinnedModelUnavailable, failureAttributionFor } from '../services/router.js';
-import { logRequest } from '../lib/request-log.js';
-import { proxyFetch, withKeyProxy, withModelEgress } from '../lib/proxy.js';
+import { routePinnedModel, diagnosePinnedModelUnavailable } from '../services/router.js';
+import { proxyFetch, withModelEgress } from '../lib/proxy.js';
 import { resolveModelEgressInput, setModelEgress } from '../services/model-egress.js';
 import { sanitizeProviderErrorMessage } from '../lib/error-redaction.js';
-import { recordRequest, recordTokens } from '../services/ratelimit.js';
-import { recordMonthlyUsage } from '../services/key-budget.js';
-import { contentToString } from '../lib/content.js';
-import { providerTimeoutMs } from '../lib/provider-timeout.js';
+import {
+  MODEL_PING_INPUT_ESTIMATE,
+  MODEL_PING_OUTPUT_LIMIT,
+  runModelPing,
+  takeTestThrottle,
+} from '../services/model-ping.js';
 
 export const modelsRouter = Router();
 
 // Throttle map for model test endpoint: modelDbId -> lastTestTimestamp
 const modelTestCooldowns = new Map<number, number>();
-const MODEL_TEST_THROTTLE_MS = 5000;
-// Fits ~30 s free providers; PROVIDER_TIMEOUT_<PLATFORM> overrides it like the gateway budget.
-const MODEL_TEST_TIMEOUT_MS = 45_000;
-// Enough of a reply to show the operator it worked, not the whole completion.
-const MODEL_TEST_SNIPPET_MAX = 160;
-
-function modelTestSnippet(message: ChatMessage | undefined): string | undefined {
-  const visible = contentToString(message?.content).replace(/\s+/g, ' ').trim();
-  const reasoning = (message?.reasoning_content ?? '').replace(/\s+/g, ' ').trim();
-  const toolName = message?.tool_calls?.find(call => call.function?.name)?.function?.name;
-  const text = visible || reasoning || (toolName ?? '');
-  if (!text) return undefined;
-  if (text.length <= MODEL_TEST_SNIPPET_MAX) return text;
-  return `${text.slice(0, MODEL_TEST_SNIPPET_MAX - 1)}…`;
-}
 
 
 const egressInputSchema = z.object({
@@ -497,18 +483,12 @@ modelsRouter.post('/:id/test', async (req: Request, res: Response) => {
     return;
   }
 
-  const now = Date.now();
-  for (const [modelId, testedAt] of modelTestCooldowns) {
-    if (now - testedAt >= MODEL_TEST_THROTTLE_MS) modelTestCooldowns.delete(modelId);
-  }
-  const lastTest = modelTestCooldowns.get(id);
-  if (lastTest != null) {
-    const waitSec = Math.ceil((MODEL_TEST_THROTTLE_MS - (now - lastTest)) / 1000);
-    res.setHeader('Retry-After', String(waitSec));
-    res.status(429).json({ error: { message: `Model test is throttled. Please wait ${waitSec}s before testing again.` } });
+  const throttle = takeTestThrottle(modelTestCooldowns, id);
+  if (!throttle.ok) {
+    res.setHeader('Retry-After', String(throttle.waitSec));
+    res.status(429).json({ error: { message: `Model test is throttled. Please wait ${throttle.waitSec}s before testing again.` } });
     return;
   }
-  modelTestCooldowns.set(id, now);
 
   // Legacy rows for non-chat platforms: explain instead of reporting a missing key.
   const platformProvider = hasProvider(modelRow.platform as Platform) ? getProvider(modelRow.platform as Platform) : undefined;
@@ -520,13 +500,10 @@ modelsRouter.post('/:id/test', async (req: Request, res: Response) => {
 
   // Use the same key selection, quota gates and in-flight reservations as
   // inference, pinned to this model so Test cannot silently try another one.
-  const inputEstimate = 16;
-  // Reasoning models spend their first tokens thinking, and OpenAI-family
-  // upstreams reject max_output_tokens below 16, so a tiny cap fails live models.
-  const outputLimit = 256;
-  const route = routePinnedModel(id, inputEstimate + outputLimit);
+  const estimated = MODEL_PING_INPUT_ESTIMATE + MODEL_PING_OUTPUT_LIMIT;
+  const route = routePinnedModel(id, estimated);
   if (!route) {
-    const info = diagnosePinnedModelUnavailable(id, inputEstimate + outputLimit);
+    const info = diagnosePinnedModelUnavailable(id, estimated);
     res.json({
       success: false,
       modelId: modelRow.model_id,
@@ -540,56 +517,16 @@ modelsRouter.post('/:id/test', async (req: Request, res: Response) => {
     });
     return;
   }
-  const startTime = Date.now();
-  try {
-    const response = await withModelEgress(route.egress, () => withKeyProxy(route.proxyUrl, () => route.provider.chatCompletion(
-      route.apiKey, [{ role: 'user', content: 'ping' }], route.modelId,
-      { max_tokens: outputLimit, timeoutMs: providerTimeoutMs(route.platform, MODEL_TEST_TIMEOUT_MS) },
-    )));
-    const latencyMs = Date.now() - startTime;
-    const message = response.choices?.[0]?.message;
-    const outputChars = contentToString(message?.content).length + (message?.reasoning_content?.length ?? 0)
-      + (message?.tool_calls ?? []).reduce((sum, call) => sum + (call.function?.arguments?.length ?? 0), 0);
-    const outputTokens = response.usage?.completion_tokens ?? Math.ceil(outputChars / 4);
-    const inputTokens = response.usage?.prompt_tokens ?? Math.max(0, (response.usage?.total_tokens ?? inputEstimate + outputTokens) - outputTokens);
-    recordRequest(route.platform, route.modelId, route.keyId);
-    recordTokens(route.platform, route.modelId, route.keyId, response.usage?.total_tokens ?? inputTokens + outputTokens);
-    // Reasoning text alone still proves the model is served.
-    if (!contentToString(message?.content ?? '') && !message?.reasoning_content && !message?.tool_calls?.length) {
-      const error = 'Empty completion; the test output limit may be too small for this model.';
-      // The upstream completed a request even though it produced no usable
-      // answer. Error rows do not settle the monthly ledger automatically.
-      getDb().transaction(() => {
-        recordMonthlyUsage(route.keyId, response.usage?.total_tokens ?? inputTokens + outputTokens);
-        if (!logRequest(route.platform, route.modelId, route.keyId, 'error', inputTokens, outputTokens,
-          latencyMs, error, null, route.modelId, null, 'model-test')) {
-          throw new Error('Failed to persist model test usage.');
-        }
-      })();
-      res.json({ success: false, modelId: route.modelId, platform: route.platform, latencyMs, error });
-      return;
-    }
-    // The request-log transaction also settles the durable monthly ledger.
-    logRequest(route.platform, route.modelId, route.keyId, 'success', inputTokens, outputTokens,
-      latencyMs, null, null, route.modelId, null, 'model-test');
-    const snippet = modelTestSnippet(message);
-    res.json({
-      success: true,
-      modelId: route.modelId,
-      platform: route.platform,
-      latencyMs,
-      ...(snippet ? { snippet } : {}),
-    });
-  } catch (err: unknown) {
-    const latencyMs = Date.now() - startTime;
-    const error = sanitizeProviderErrorMessage(err instanceof Error ? err.message : String(err));
-    logRequest(route.platform, route.modelId, route.keyId, 'error', 0, 0,
-      latencyMs, error, null, route.modelId, null, 'model-test', failureAttributionFor(err));
-    res.json({ success: false, modelId: route.modelId, platform: route.platform, latencyMs, error });
-  } finally {
-    route.release?.();
-  }
-
+  const outcome = await runModelPing(route);
+  // Keep the pinned-test body stable: the row that was tested, not an upstream alias.
+  res.json({
+    success: outcome.success,
+    modelId: outcome.modelId,
+    platform: outcome.platform,
+    latencyMs: outcome.latencyMs,
+    ...(outcome.error ? { error: outcome.error } : {}),
+    ...(outcome.snippet ? { snippet: outcome.snippet } : {}),
+  });
 });
 
 // List all models with availability info

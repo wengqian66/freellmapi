@@ -1666,6 +1666,13 @@
     "testHttp": "{message}（HTTP {status}）",
     "testWait": "请等待 {seconds} 秒后再测试此模型。",
     "testSnippetLabel": "回复",
-    "footer": "数据来源：/api/keys · /api/fallback · /api/fallback/routing · /api/analytics/by-model · /api/fallback/rate-limit-usage。路由评分为 0–1 实时评分，实测样本较少时仅供参考。目录未提供 MMLU / SWE-bench 等公开基准。"
+    "footer": "数据来源：/api/keys · /api/fallback · /api/fallback/routing · /api/analytics/by-model · /api/fallback/rate-limit-usage。路由评分为 0–1 实时评分，实测样本较少时仅供参考。目录未提供 MMLU / SWE-bench 等公开基准。",
+    "profilesLabel": "Profiles",
+    "profileAll": "All",
+    "profileFilterAria": "Show models in {name}. Strategy {strategy}. {count} enabled models.",
+    "profileTestsHint": "Filter the list to a custom profile, or test its auto:<name> router with your saved keys.",
+    "profileTestsLabel": "Virtual routers",
+    "profileTestAria": "Test {model}",
+    "profileTestHttp": "HTTP {status}"
   }
 }

@@ -170,6 +170,8 @@ export interface HubFilters {
   hideSafety: boolean
   ctx: number
   search: string
+  /** When set, only models enabled in the selected custom profile. */
+  profileModelIds?: ReadonlySet<number> | null
 }
 
 const ALERT_STATUSES = new Set<HubStatusKey>(['retired', 'disabled', 'cooldown', 'failing', 'partial'])
@@ -410,6 +412,7 @@ export function filterHubModels(rows: readonly HubModel[], filters: HubFilters):
     if (filters.vision && !row.vision) return false
     if (filters.tools && !row.tools) return false
     if (filters.hideSafety && (row.safety || row.retired || !row.enabled)) return false
+    if (filters.profileModelIds && !filters.profileModelIds.has(row.id)) return false
     if (filters.ctx > 0 && !(row.context !== null && row.context >= filters.ctx)) return false
     if (!query) return true
     const hay = `${row.name} ${row.modelId} ${row.platform} ${row.unifiedId ?? ''} ${row.pinned}`.toLowerCase()

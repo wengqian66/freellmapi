@@ -13,6 +13,8 @@ export type ModelHubTestView =
     modelId: string | null
     platform: string | null
     snippet: string | null
+    /** Present when the server reported one (the virtual-router ping always does). */
+    httpStatus: number | null
   }
   | {
     kind: 'failure'
@@ -42,6 +44,10 @@ function text(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
 }
 
+function httpStatus(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : null
+}
+
 /** What a 2xx test body means. A missing success flag is a failure. */
 export function modelHubTestViewFromBody(body: unknown): ModelHubTestView {
   const row = body && typeof body === 'object' ? body as Record<string, unknown> : {}
@@ -49,7 +55,7 @@ export function modelHubTestViewFromBody(body: unknown): ModelHubTestView {
   const modelId = text(row.modelId)
   const platform = text(row.platform)
   if (row.success === true) {
-    return { kind: 'success', latencyMs, modelId, platform, snippet: text(row.snippet) }
+    return { kind: 'success', latencyMs, modelId, platform, snippet: text(row.snippet), httpStatus: httpStatus(row.httpStatus) }
   }
   return {
     kind: 'failure',
@@ -57,7 +63,7 @@ export function modelHubTestViewFromBody(body: unknown): ModelHubTestView {
     modelId,
     platform,
     message: text(row.error),
-    httpStatus: null,
+    httpStatus: httpStatus(row.httpStatus),
   }
 }
 

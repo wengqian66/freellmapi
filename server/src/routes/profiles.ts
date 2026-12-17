@@ -9,7 +9,9 @@ import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { getDb } from '../db/index.js';
 import { monthlyBudgetScore } from '../lib/budget.js';
+import { MODEL_PING_INPUT_ESTIMATE, MODEL_PING_OUTPUT_LIMIT, runModelPing, statusFromError, takeTestThrottle } from '../services/model-ping.js';
 import { applyKeywordRule, MAX_KEYWORDS, MAX_KEYWORD_LENGTH, normalizeKeywords, parseKeywords } from '../services/profile-models.js';
+import { resolveRoutingChain, routeRequest, type RouteResult } from '../services/router.js';
 
 export const profilesRouter = Router();
 
@@ -75,18 +77,42 @@ function getId(req: Request): number {
 
 /**
  * GET /api/profiles
- * Fetches all available profiles. 
+ * Fetches all available profiles.
  * Sorting order: Default profile first -> Favorited profiles -> Custom sorting order.
+ *
+ * `enabled_model_ids` is read-only: catalog-enabled models switched on in the
+ * chain. Writes ignore it. The Model Hub uses it to filter and badge without
+ * a second request per profile.
  */
 profilesRouter.get('/', (_req: Request, res: Response) => {
   const db = getDb();
   const profiles = db.prepare(`
-    SELECT id, name, emoji, color, type, is_favorite, sort_order, auto_sort, routing_strategy, layout_config, auto_include_new_models, include_keywords, exclude_keywords, created_at
+    SELECT id, name, emoji, color, type, is_favorite, sort_order, auto_sort, routing_strategy, layout_config, auto_include_new_models, include_keywords, exclude_keywords, created_at,
+      (
+        SELECT json_group_array(pm.model_db_id)
+        FROM profile_models pm
+        JOIN models m ON m.id = pm.model_db_id AND m.enabled = 1
+        WHERE pm.profile_id = profiles.id AND pm.enabled = 1
+      ) AS enabled_model_ids
     FROM profiles
     ORDER BY (CASE WHEN type = 'default' THEN 1 ELSE 0 END) DESC, is_favorite DESC, sort_order ASC, id ASC
-  `).all();
-  res.json(profiles);
+  `).all() as Array<Record<string, unknown> & { enabled_model_ids: string | null }>;
+  res.json(profiles.map(row => ({
+    ...row,
+    enabled_model_ids: parseEnabledModelIds(row.enabled_model_ids),
+  })));
 });
+
+function parseEnabledModelIds(value: unknown): number[] {
+  if (typeof value !== 'string' || value.length === 0) return [];
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((id): id is number => typeof id === 'number' && Number.isInteger(id));
+  } catch {
+    return [];
+  }
+}
 
 // GET /api/profiles/active — get the currently active profile id
 profilesRouter.get('/active', (_req: Request, res: Response) => {
@@ -144,6 +170,107 @@ profilesRouter.get('/:id/models', (req: Request, res: Response) => {
 
   // Normalize SQLite 0/1 integers to proper booleans for TypeScript client
   res.json(rows.map((r: any) => ({ ...r, enabled: r.enabled === 1 })));
+});
+
+// One router ping per profile. Separate from the pinned-model throttle so
+// testing auto:strong does not block a row test of a member, and vice versa.
+const profileTestCooldowns = new Map<number, number>();
+
+/**
+ * POST /api/profiles/:id/test
+ * Pings the custom profile's virtual router (`auto:<name>`) with the same
+ * chat ping the model test uses. The router picks the upstream model; the
+ * body reports that model (`response.model`, else the adapter's routed model,
+ * else the route's model id), latency, and HTTP status.
+ */
+profilesRouter.post('/:id/test', async (req: Request, res: Response) => {
+  const db = getDb();
+  const profileId = getId(req);
+  if (!Number.isInteger(profileId)) {
+    res.status(400).json({ error: { message: 'Invalid id' } });
+    return;
+  }
+  const profile = db.prepare('SELECT id, name, type FROM profiles WHERE id = ?').get(profileId) as
+    { id: number; name: string; type: string } | undefined;
+  if (!profile) {
+    res.status(404).json({ error: { message: 'Profile not found' } });
+    return;
+  }
+  if (profile.type !== 'custom') {
+    res.status(400).json({ error: { message: 'Only a custom profile can be tested as auto:<name>.' } });
+    return;
+  }
+
+  const throttle = takeTestThrottle(profileTestCooldowns, profileId);
+  if (!throttle.ok) {
+    res.setHeader('Retry-After', String(throttle.waitSec));
+    res.status(429).json({ error: { message: `Model test is throttled. Please wait ${throttle.waitSec}s before testing again.` } });
+    return;
+  }
+
+  const requestedModel = `auto:${profile.name.toLowerCase()}`;
+  let resolved;
+  try {
+    resolved = resolveRoutingChain(requestedModel);
+  } catch (err: unknown) {
+    const status = statusFromError(err) ?? 400;
+    const message = err instanceof Error ? err.message : 'Routing failed';
+    res.status(status).json({ error: { message } });
+    return;
+  }
+
+  let route: RouteResult;
+  try {
+    route = routeRequest(
+      MODEL_PING_INPUT_ESTIMATE + MODEL_PING_OUTPUT_LIMIT,
+      undefined,
+      undefined,
+      false,
+      false,
+      undefined,
+      resolved.chain,
+      false,
+      undefined,
+      0,
+      undefined,
+      resolved.strategyOverride,
+      requestedModel,
+    );
+  } catch (err: unknown) {
+    const status = statusFromError(err) ?? 400;
+    const message = err instanceof Error ? err.message : 'Routing failed';
+    res.status(status).json({ error: { message } });
+    return;
+  }
+
+  if (route.provider.supportsChat === false) {
+    route.release?.();
+    res.json({
+      success: false,
+      requestedModel,
+      modelId: route.modelId,
+      platform: route.platform,
+      latencyMs: 0,
+      httpStatus: null,
+      error: 'Platform does not support chat completions',
+    });
+    return;
+  }
+
+  const outcome = await runModelPing(route, { requestedModel });
+  // Prefer the upstream's own model name, then the adapter's report, then the row we dispatched.
+  const modelId = outcome.responseModel || outcome.routedModel || outcome.modelId;
+  const platform = outcome.routedPlatform || outcome.platform;
+  res.json({
+    success: outcome.success,
+    requestedModel,
+    modelId,
+    platform,
+    latencyMs: outcome.latencyMs,
+    httpStatus: outcome.httpStatus,
+    ...(outcome.error ? { error: outcome.error } : {}),
+    ...(outcome.snippet ? { snippet: outcome.snippet } : {}),
+  });
 });
 
 /**
