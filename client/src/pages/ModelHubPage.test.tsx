@@ -1,0 +1,140 @@
+// @vitest-environment jsdom
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { MemoryRouter } from 'react-router-dom'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { I18nProvider } from '@/i18n'
+import ModelHubPage from './ModelHubPage'
+
+const apiFetchMock = vi.fn()
+const copyTextMock = vi.fn<(text: string) => Promise<boolean>>(async () => true)
+vi.mock('@/lib/api', () => ({
+  apiFetch: (...args: unknown[]) => apiFetchMock(...args),
+}))
+vi.mock('@/lib/clipboard', () => ({
+  copyText: (text: string) => copyTextMock(text),
+}))
+vi.mock('@/lib/toast', () => ({
+  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
+}))
+
+let root: Root
+let container: HTMLDivElement
+
+beforeAll(() => {
+  ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+})
+
+beforeEach(() => {
+  container = document.createElement('div')
+  document.body.appendChild(container)
+  root = createRoot(container)
+  copyTextMock.mockClear()
+  apiFetchMock.mockReset()
+  apiFetchMock.mockImplementation(async (url: string) => {
+    if (url === '/api/keys') {
+      return [
+        { id: 1, platform: 'google', keyless: false, enabled: true, status: 'unknown', lastHealthError: null, lastHealthyAt: '2026-12-01T00:00:00Z', lastCheckedAt: '2026-12-01T00:00:00Z' },
+        { id: 2, platform: 'groq', keyless: false, enabled: true, status: 'unknown', lastHealthError: 'quota', lastHealthyAt: null, lastCheckedAt: '2026-12-01T00:00:00Z' },
+        { id: 3, platform: 'openrouter', keyless: true, enabled: true, status: 'healthy', lastHealthError: null },
+      ]
+    }
+    if (url === '/api/fallback') {
+      return [
+        { modelDbId: 1, platform: 'google', modelId: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', canonicalId: 'gemini-2.5-flash', keyCount: 1, enabled: true, supportsVision: true, supportsTools: true, contextWindow: 1_000_000, intelligenceRank: 2, speedRank: 3, sizeLabel: 'Large', rpmLimit: 15, rpdLimit: 1500, priority: 1, source: 'catalog' },
+        { modelDbId: 2, platform: 'google', modelId: 'gemini-guard', displayName: 'Gemini Guard', keyCount: 1, enabled: true, sizeLabel: 'safety', contextWindow: 8000 },
+        { modelDbId: 3, platform: 'groq', modelId: 'llama-retired', displayName: 'Llama Retired', keyCount: 1, enabled: false, retiredUpstream: true, retiredReason: 'eol', contextWindow: 8000 },
+        { modelDbId: 4, platform: 'groq', modelId: 'llama-3.3-70b', displayName: 'Llama 3.3 70B', keyCount: 1, enabled: true, contextWindow: 128_000, supportsTools: true },
+        { modelDbId: 5, platform: 'openrouter', modelId: 'nemotron', displayName: 'Nemotron Free', keyCount: 1, enabled: true, contextWindow: 128_000 },
+      ]
+    }
+    if (url === '/api/fallback/routing') {
+      return {
+        strategy: 'balanced',
+        scores: [
+          { modelDbId: 1, score: 0.91, intelligence: 0.8, speed: 0.7, reliability: 0.95, headroom: 1, rateLimit: 1, totalRequests: 20, platform: 'google', modelId: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', enabled: true },
+          { modelDbId: 4, score: 0.4, intelligence: 0.5, speed: 0.9, reliability: 0.2, headroom: 0.5, rateLimit: 0.5, totalRequests: 4, platform: 'groq', modelId: 'llama-3.3-70b', displayName: 'Llama 3.3 70B', enabled: true },
+          { modelDbId: 5, score: 0.99, intelligence: 0.99, speed: 0.99, reliability: 0.99, headroom: 1, rateLimit: 1, totalRequests: 1, platform: 'openrouter', modelId: 'nemotron', displayName: 'Nemotron Free', enabled: true },
+        ],
+      }
+    }
+    if (url.startsWith('/api/analytics/by-model')) {
+      return [
+        { platform: 'groq', modelId: 'llama-3.3-70b', requests: 4, successRate: 0, avgLatencyMs: 40_000, totalInputTokens: 10, totalOutputTokens: 0 },
+        { platform: 'google', modelId: 'gemini-2.5-flash', requests: 10, successRate: 100, avgLatencyMs: 800, totalInputTokens: 100, totalOutputTokens: 50 },
+      ]
+    }
+    if (url === '/api/fallback/rate-limit-usage') {
+      return { generatedAtMs: 0, rows: [{ modelDbId: 1, platform: 'google', modelId: 'gemini-2.5-flash', rpm: { used: 2, limit: 15 }, rpd: null, tpm: null }] }
+    }
+    return []
+  })
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  container.remove()
+})
+
+async function flush() {
+  for (let i = 0; i < 10; i++) {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+  }
+}
+
+function renderPage() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  act(() => {
+    root.render(
+      <QueryClientProvider client={client}>
+        <I18nProvider initialLocale="en">
+          <MemoryRouter>
+            <ModelHubPage />
+          </MemoryRouter>
+        </I18nProvider>
+      </QueryClientProvider>,
+    )
+  })
+}
+
+describe('ModelHubPage', () => {
+  it('summarizes healthy providers, hides safety models, and opens a pinned detail drawer', async () => {
+    renderPage()
+    await flush()
+
+    expect(container.textContent).toContain('1 / 2')
+    expect(container.textContent).toContain('Gemini 2.5 Flash')
+    expect(container.textContent).toContain('800 ms')
+    const table = container.querySelector('table')
+    expect(table?.textContent).toContain('Gemini 2.5 Flash')
+    expect(table?.textContent).toContain('Llama 3.3 70B')
+    expect(table?.textContent).not.toContain('Gemini Guard')
+    expect(table?.textContent).not.toContain('Nemotron Free')
+    expect(table?.textContent).not.toContain('Llama Retired')
+
+    const hide = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('Hide safety'))
+    expect(hide?.getAttribute('aria-pressed')).toBe('true')
+    await act(async () => { hide!.click() })
+    expect(container.querySelector('table')?.textContent).toContain('Gemini Guard')
+    expect(container.querySelector('table')?.textContent).toContain('Llama Retired')
+
+    const gemini = [...container.querySelectorAll('tr')].find(row => row.textContent?.includes('Gemini 2.5 Flash'))
+    await act(async () => { gemini!.click() })
+    expect(container.textContent).toContain('Reply with the single word: pong')
+    expect(container.textContent).toContain('google:gemini-2.5-flash')
+    expect(container.textContent).toContain('RPM 2/15')
+
+    const copy = container.querySelector('button[data-copy="google:gemini-2.5-flash"]')
+    await act(async () => { copy!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(copyTextMock).toHaveBeenCalledWith('google:gemini-2.5-flash')
+  })
+
+  it('can include keyless providers from the scope toggle', async () => {
+    renderPage()
+    await flush()
+    const all = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('All available'))
+    await act(async () => { all!.click() })
+    expect(container.querySelector('table')?.textContent).toContain('Nemotron Free')
+  })
+})
