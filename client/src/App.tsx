@@ -50,6 +50,7 @@ const LogsPage = lazy(() => import('@/pages/LogsPage'))
 const PremiumPage = lazy(() => import('@/pages/PremiumPage'))
 const NotFoundPage = lazy(() => import('@/pages/NotFoundPage'))
 const AgentsPage = lazy(() => import('@/pages/AgentsPage'))
+const ModelHubPage = lazy(() => import('@/pages/ModelHubPage'))
 
 // Every failed mutation surfaces as an error toast, so no action fails
 // silently. A page that already shows the failure inline can opt out with
@@ -74,6 +75,7 @@ const queryClient = new QueryClient({
 
 const navItems = [
   { to: '/models', labelKey: 'nav.models' },
+  { to: '/model-hub', labelKey: 'nav.modelHub' },
   { to: '/playground', labelKey: 'nav.playground' },
   { to: '/keys', labelKey: 'nav.keys' },
   { to: '/agents', labelKey: 'nav.agents' },
@@ -95,8 +97,8 @@ const modelItems = [
   { to: '/models/fusion', labelKey: 'models.fusionTab' },
 ]
 
-// The pages that hang off "Analytics". Logs is reachable only from here — it is
-// deliberately kept out of navItems so the top bar does not grow a seventh entry.
+// The pages that hang off "Analytics". Logs stays in this menu: Model Hub already
+// has the extra top-level entry, and Logs does not need one of its own.
 const analyticsItems = [
   { to: '/analytics', labelKey: 'nav.analytics' },
   { to: '/logs', labelKey: 'nav.logs' },
@@ -129,7 +131,7 @@ function NavItem({ to, children }: { to: string; children: React.ReactNode }) {
     <NavLink
       to={to}
       className={({ isActive }) =>
-        `relative text-sm px-1 py-4 transition-colors ${
+        `relative whitespace-nowrap text-sm px-1 py-4 transition-colors ${
           isActive
             ? 'text-foreground after:absolute after:inset-x-0 after:-bottom-px after:h-px after:bg-foreground'
             : 'text-muted-foreground hover:text-foreground'
@@ -286,7 +288,7 @@ function Navbar() {
         >
           <Brand />
           <nav
-            className="ms-10 hidden items-center gap-6 md:flex"
+            className="ms-6 hidden items-center gap-4 xl:ms-10 xl:gap-6 md:flex"
             style={isDesktopApp ? ({ WebkitAppRegion: 'no-drag' } as React.CSSProperties) : undefined}
           >
             {navItems.map((item) => {
@@ -517,6 +519,7 @@ function App() {
                       <Route path="/models/transcription/:id" element={<MediaDetailPage modality="transcription" />} />
                       <Route path="/models/search" element={<SearchPage />} />
                       <Route path="/models/decision" element={<DecisionPage />} />
+                      <Route path="/model-hub" element={<ModelHubPage />} />
                       <Route path="/playground" element={<PlaygroundPage />} />
                       <Route path="/keys" element={<KeysPage />} />
                       <Route path="/agents" element={<AgentsPage />} />
