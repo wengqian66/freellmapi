@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
-import type { Platform } from '@freellmapi/shared/types.js';
+import type { ChatMessage, Platform } from '@freellmapi/shared/types.js';
 import { getDb } from '../db/index.js';
 import { getProvider, hasProvider } from '../providers/index.js';
 import { deleteUnusedCustomEndpointKey } from '../lib/custom-provider-cleanup.js';
@@ -36,6 +36,18 @@ const modelTestCooldowns = new Map<number, number>();
 const MODEL_TEST_THROTTLE_MS = 5000;
 // Fits ~30 s free providers; PROVIDER_TIMEOUT_<PLATFORM> overrides it like the gateway budget.
 const MODEL_TEST_TIMEOUT_MS = 45_000;
+// Enough of a reply to show the operator it worked, not the whole completion.
+const MODEL_TEST_SNIPPET_MAX = 160;
+
+function modelTestSnippet(message: ChatMessage | undefined): string | undefined {
+  const visible = contentToString(message?.content).replace(/\s+/g, ' ').trim();
+  const reasoning = (message?.reasoning_content ?? '').replace(/\s+/g, ' ').trim();
+  const toolName = message?.tool_calls?.find(call => call.function?.name)?.function?.name;
+  const text = visible || reasoning || (toolName ?? '');
+  if (!text) return undefined;
+  if (text.length <= MODEL_TEST_SNIPPET_MAX) return text;
+  return `${text.slice(0, MODEL_TEST_SNIPPET_MAX - 1)}…`;
+}
 
 
 const egressInputSchema = z.object({
@@ -501,7 +513,7 @@ modelsRouter.post('/:id/test', async (req: Request, res: Response) => {
   // Legacy rows for non-chat platforms: explain instead of reporting a missing key.
   const platformProvider = hasProvider(modelRow.platform as Platform) ? getProvider(modelRow.platform as Platform) : undefined;
   if (platformProvider?.supportsChat === false) {
-    res.json({ success: false, modelId: modelRow.model_id, latencyMs: 0,
+    res.json({ success: false, modelId: modelRow.model_id, platform: modelRow.platform, latencyMs: 0,
       error: 'Platform does not support chat completions' });
     return;
   }
@@ -518,6 +530,7 @@ modelsRouter.post('/:id/test', async (req: Request, res: Response) => {
     res.json({
       success: false,
       modelId: modelRow.model_id,
+      platform: modelRow.platform,
       latencyMs: 0,
       error: info.error,
       reason: info.reason,
@@ -553,19 +566,26 @@ modelsRouter.post('/:id/test', async (req: Request, res: Response) => {
           throw new Error('Failed to persist model test usage.');
         }
       })();
-      res.json({ success: false, modelId: route.modelId, latencyMs, error });
+      res.json({ success: false, modelId: route.modelId, platform: route.platform, latencyMs, error });
       return;
     }
     // The request-log transaction also settles the durable monthly ledger.
     logRequest(route.platform, route.modelId, route.keyId, 'success', inputTokens, outputTokens,
       latencyMs, null, null, route.modelId, null, 'model-test');
-    res.json({ success: true, modelId: route.modelId, latencyMs });
+    const snippet = modelTestSnippet(message);
+    res.json({
+      success: true,
+      modelId: route.modelId,
+      platform: route.platform,
+      latencyMs,
+      ...(snippet ? { snippet } : {}),
+    });
   } catch (err: unknown) {
     const latencyMs = Date.now() - startTime;
     const error = sanitizeProviderErrorMessage(err instanceof Error ? err.message : String(err));
     logRequest(route.platform, route.modelId, route.keyId, 'error', 0, 0,
       latencyMs, error, null, route.modelId, null, 'model-test', failureAttributionFor(err));
-    res.json({ success: false, modelId: route.modelId, latencyMs, error });
+    res.json({ success: false, modelId: route.modelId, platform: route.platform, latencyMs, error });
   } finally {
     route.release?.();
   }

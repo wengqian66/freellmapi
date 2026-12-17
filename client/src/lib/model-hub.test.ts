@@ -8,7 +8,9 @@ import {
   formatHubMs,
   isKeyHealthy,
   postmanRequestBody,
+  postmanRequestBodyFor,
   sortHubModels,
+  suggestedMaxTokens,
   toggleProviderFilter,
   type HubCatalogRow,
   type HubFilters,
@@ -232,6 +234,57 @@ describe('toggleProviderFilter', () => {
   })
 })
 
+describe('suggestedMaxTokens', () => {
+  it('falls back to 1500 when the row has no context, reasoning, or provider cap', () => {
+    expect(suggestedMaxTokens({})).toBe(1500)
+    expect(suggestedMaxTokens({ context: null, reasoningEfforts: null, thinkingBudgetMax: null, maxTokensCap: null })).toBe(1500)
+    expect(suggestedMaxTokens({ context: 0, thinkingBudgetMax: -1, maxTokensCap: Number.NaN })).toBe(1500)
+  })
+
+  it('keeps a normal chat model at 1500 when the context window is large', () => {
+    expect(suggestedMaxTokens({ context: 128_000 })).toBe(1500)
+    expect(suggestedMaxTokens({ context: 1_000_000 })).toBe(1500)
+    expect(suggestedMaxTokens({ context: 8192 })).toBe(1500)
+  })
+
+  it('shrinks the sample for a small context window and never goes below 16', () => {
+    expect(suggestedMaxTokens({ context: 4096 })).toBe(1024)
+    expect(suggestedMaxTokens({ context: 2048 })).toBe(512)
+    expect(suggestedMaxTokens({ context: 100 })).toBe(16)
+  })
+
+  it('raises the sample for reasoning models, using a published thinking ceiling when it is tighter', () => {
+    expect(suggestedMaxTokens({
+      context: 1_000_000,
+      reasoningEfforts: ['low', 'medium', 'high'],
+    })).toBe(4096)
+    expect(suggestedMaxTokens({
+      context: 1_000_000,
+      reasoningEfforts: ['none', 'low', 'medium', 'high'],
+      thinkingBudgetMax: 24576,
+    })).toBe(4096)
+    expect(suggestedMaxTokens({
+      context: 1_000_000,
+      reasoningEfforts: ['low', 'medium', 'high'],
+      thinkingBudgetMax: 1024,
+    })).toBe(1536)
+  })
+
+  it('lets a small window and a provider output cap win over the reasoning sample', () => {
+    expect(suggestedMaxTokens({
+      context: 4096,
+      reasoningEfforts: ['low', 'medium', 'high'],
+      thinkingBudgetMax: 24576,
+    })).toBe(1024)
+    expect(suggestedMaxTokens({ context: 1_000_000, maxTokensCap: 1024 })).toBe(1024)
+    expect(suggestedMaxTokens({
+      context: 128_000,
+      reasoningEfforts: ['low', 'medium', 'high'],
+      maxTokensCap: 1024,
+    })).toBe(1024)
+  })
+})
+
 describe('postmanRequestBody', () => {
   it('pins the platform:model id into a chat completion body', () => {
     expect(postmanRequestBody('openrouter:nvidia/nemotron')).toBe(`{
@@ -244,6 +297,19 @@ describe('postmanRequestBody', () => {
   ],
   "max_tokens": 1500
 }`)
+  })
+
+  it('uses the adaptive max_tokens in the JSON the copy button sends', () => {
+    const body = postmanRequestBodyFor({
+      pinned: 'groq:openai/gpt-oss-120b',
+      context: 131_072,
+      reasoningEfforts: ['low', 'medium', 'high'],
+      thinkingBudgetMax: null,
+      maxTokensCap: null,
+    })
+    expect(body).toContain('"model": "groq:openai/gpt-oss-120b"')
+    expect(body).toContain('"max_tokens": 4096')
+    expect(postmanRequestBody('groq:openai/gpt-oss-120b', 4096)).toBe(body)
   })
 })
 

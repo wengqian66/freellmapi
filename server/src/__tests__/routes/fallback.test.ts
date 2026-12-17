@@ -72,6 +72,10 @@ describe('Fallback API', () => {
       efforts: ['none', 'low', 'medium', 'high'],
       thinkingBudget: { min: 1, max: 24576 },
     });
+    // Google accepts any max_tokens; Inferbase's documented ceiling is 1024.
+    expect(row('google', 'gemini-2.5-flash').maxTokensCap).toBeNull();
+    const inferbase = body.find((r: { platform: string; maxTokensCap?: number | null }) => r.platform === 'inferbase');
+    if (inferbase) expect(inferbase.maxTokensCap).toBe(1024);
     expect(row('groq', 'openai/gpt-oss-120b').reasoning).toEqual({ efforts: ['low', 'medium', 'high'] });
     // Absent (not null) for a model with no known knob: the client sends nothing.
     expect(row('groq', 'llama-3.3-70b-versatile')).not.toHaveProperty('reasoning');

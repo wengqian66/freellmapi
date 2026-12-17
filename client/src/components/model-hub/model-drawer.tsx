@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { X } from 'lucide-react'
+import { CheckCircle2, CircleAlert, Clock, Loader2, X } from 'lucide-react'
 import { buttonVariants } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
 import { copyText } from '@/lib/clipboard'
@@ -8,11 +8,12 @@ import {
   formatHubMs,
   formatHubScore,
   hubProviderColor,
-  postmanRequestBody,
+  postmanRequestBodyFor,
   statusLabelKey,
   type HubModel,
   type HubStatusKey,
 } from '@/lib/model-hub'
+import { type ModelHubTestRun } from '@/lib/model-hub-test'
 import { toast } from '@/lib/toast'
 import { cn } from '@/lib/utils'
 
@@ -26,10 +27,21 @@ const STATUS_CLASS: Record<HubStatusKey, string> = {
   disabled: 'bg-muted text-muted-foreground',
 }
 
-export function ModelDrawer({ model, onClose }: { model: HubModel; onClose: () => void }) {
+export function ModelDrawer({
+  model,
+  testRun,
+  onTest,
+  onClose,
+}: {
+  model: HubModel
+  testRun: ModelHubTestRun | undefined
+  onTest: (model: HubModel) => void
+  onClose: () => void
+}) {
   const { t, locale } = useI18n()
   const closeRef = useRef<HTMLButtonElement>(null)
-  const body = postmanRequestBody(model.pinned)
+  const body = postmanRequestBodyFor(model)
+  const testing = testRun?.phase === 'loading'
 
   useEffect(() => {
     closeRef.current?.focus()
@@ -105,7 +117,20 @@ export function ModelDrawer({ model, onClose }: { model: HubModel; onClose: () =
             <button type="button" className={buttonVariants({ size: 'sm' })} onClick={() => void copy(body, t('modelHub.copiedPostman'))}>
               {t('modelHub.drawerCopyPostman')}
             </button>
+            <button
+              type="button"
+              className={buttonVariants({ variant: 'outline', size: 'sm' })}
+              data-test={`drawer-${model.id}`}
+              aria-label={t('modelHub.testAria', { name: model.name })}
+              aria-busy={testing || undefined}
+              disabled={testing}
+              onClick={() => onTest(model)}
+            >
+              {testing ? <Loader2 className="animate-spin" /> : null}
+              {testing ? t('modelHub.testing') : t('modelHub.test')}
+            </button>
           </div>
+          <ModelTestFeedback run={testRun} />
           <section>
             <h3 className="mb-2 text-xs font-medium text-muted-foreground">{t('modelHub.requestTitle')}</h3>
             <pre className="overflow-x-auto rounded-xl bg-muted p-3 font-mono text-xs leading-relaxed">{body}</pre>
@@ -149,6 +174,59 @@ export function ModelDrawer({ model, onClose }: { model: HubModel; onClose: () =
         </div>
       </aside>
     </div>
+  )
+}
+
+export function ModelTestFeedback({ run, compact = false }: { run: ModelHubTestRun | undefined; compact?: boolean }) {
+  const { t } = useI18n()
+  if (!run || (run.phase === 'loading' && compact)) return null
+  if (run.phase === 'loading') {
+    return <p className="text-xs text-muted-foreground" role="status">{t('modelHub.testing')}</p>
+  }
+  const view = run.view
+  if (!view) return null
+  if (view.kind === 'wait') {
+    return (
+      <p className={cn('inline-flex items-center gap-1.5 text-xs text-muted-foreground', !compact && 'rounded-lg border px-3 py-2')} role="status">
+        <Clock className="size-3.5 shrink-0" />
+        {t('modelHub.testWait', { seconds: view.seconds })}
+      </p>
+    )
+  }
+  if (view.kind === 'success') {
+    const routed = !compact && (view.platform && view.modelId
+      ? t('modelHub.testRouted', { platform: view.platform, model: view.modelId })
+      : view.platform || view.modelId)
+    return (
+      <div className={cn('text-xs', !compact && 'rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2')} role="status">
+        <p className="inline-flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-400">
+          <CheckCircle2 className="size-3.5 shrink-0" />
+          {t('modelHub.testWorking', { latency: formatHubMs(view.latencyMs) })}
+        </p>
+        {routed && <p className="mt-1 text-muted-foreground">{routed}</p>}
+        {view.snippet && !compact && (
+          <p className="mt-1.5 line-clamp-3 text-foreground">
+            <span className="text-muted-foreground">{t('modelHub.testSnippetLabel')}: </span>
+            {view.snippet}
+          </p>
+        )}
+      </div>
+    )
+  }
+  const detail = view.message || t('modelHub.testFailed')
+  const withStatus = view.httpStatus != null ? t('modelHub.testHttp', { message: detail, status: view.httpStatus }) : detail
+  return (
+    <p
+      className={cn('inline-flex items-start gap-1.5 text-xs text-red-700 dark:text-red-400', !compact && 'rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2')}
+      role="status"
+      title={withStatus}
+    >
+      <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
+      <span className={compact ? 'line-clamp-2' : undefined}>
+        {withStatus}
+        {view.latencyMs != null && view.latencyMs > 0 ? ` · ${formatHubMs(view.latencyMs)}` : ''}
+      </span>
+    </p>
   )
 }
 

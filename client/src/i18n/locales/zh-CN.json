@@ -1571,7 +1571,7 @@
     "metricReliability": "稳定",
     "metricContext": "上下文",
     "tableTitle": "模型矩阵",
-    "tableSubtitle": "点击表头排序，点击行查看详情。复制按钮复制厂商:模型 ID，可直接填入请求的 model 字段。",
+    "tableSubtitle": "点击表头排序，点击行查看详情。复制按钮复制厂商:模型 ID。测试会用已保存的密钥对该模型发一次短请求。",
     "colModel": "模型",
     "colStatus": "状态",
     "colCapabilities": "能力",
@@ -1657,6 +1657,15 @@
     "tipContext": "上下文",
     "tipLatency": "实测延迟",
     "tipSuccess": "成功率",
+    "test": "测试",
+    "testing": "测试中…",
+    "testAria": "测试 {name}",
+    "testWorking": "可用 · {latency}",
+    "testRouted": "{platform} / {model}",
+    "testFailed": "不可用",
+    "testHttp": "{message}（HTTP {status}）",
+    "testWait": "请等待 {seconds} 秒后再测试此模型。",
+    "testSnippetLabel": "回复",
     "footer": "数据来源：/api/keys · /api/fallback · /api/fallback/routing · /api/analytics/by-model · /api/fallback/rate-limit-usage。路由评分为 0–1 实时评分，实测样本较少时仅供参考。目录未提供 MMLU / SWE-bench 等公开基准。"
   }
 }
