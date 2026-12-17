@@ -42,7 +42,7 @@ beforeEach(() => {
     }
     if (url === '/api/fallback') {
       return [
-        { modelDbId: 1, platform: 'google', modelId: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', canonicalId: 'gemini-2.5-flash', keyCount: 1, enabled: true, supportsVision: true, supportsTools: true, contextWindow: 1_000_000, intelligenceRank: 2, speedRank: 3, sizeLabel: 'Large', rpmLimit: 15, rpdLimit: 1500, priority: 1, source: 'catalog' },
+        { modelDbId: 1, platform: 'google', modelId: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', canonicalId: 'gemini-2.5-flash', keyCount: 1, enabled: true, supportsVision: true, supportsTools: true, contextWindow: 1_000_000, intelligenceRank: 2, speedRank: 3, sizeLabel: 'Large', rpmLimit: 15, rpdLimit: 1500, priority: 1, source: 'catalog', reasoning: { efforts: ['none', 'low', 'medium', 'high'], thinkingBudget: { min: 1, max: 24576 } }, maxTokensCap: null },
         { modelDbId: 2, platform: 'google', modelId: 'gemini-guard', displayName: 'Gemini Guard', keyCount: 1, enabled: true, sizeLabel: 'safety', contextWindow: 8000 },
         { modelDbId: 3, platform: 'groq', modelId: 'llama-retired', displayName: 'Llama Retired', keyCount: 1, enabled: false, retiredUpstream: true, retiredReason: 'eol', contextWindow: 8000 },
         { modelDbId: 4, platform: 'groq', modelId: 'llama-3.3-70b', displayName: 'Llama 3.3 70B', keyCount: 1, enabled: true, contextWindow: 128_000, supportsTools: true },
@@ -122,12 +122,76 @@ describe('ModelHubPage', () => {
     const gemini = [...container.querySelectorAll('tr')].find(row => row.textContent?.includes('Gemini 2.5 Flash'))
     await act(async () => { gemini!.click() })
     expect(container.textContent).toContain('Reply with the single word: pong')
+    expect(container.textContent).toContain('"max_tokens": 4096')
     expect(container.textContent).toContain('google:gemini-2.5-flash')
     expect(container.textContent).toContain('RPM 2/15')
+
+    const copyBody = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('Copy Postman JSON'))
+    await act(async () => { copyBody!.click() })
+    expect(copyTextMock).toHaveBeenCalledWith(expect.stringContaining('"max_tokens": 4096'))
 
     const copy = container.querySelector('button[data-copy="google:gemini-2.5-flash"]')
     await act(async () => { copy!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
     expect(copyTextMock).toHaveBeenCalledWith('google:gemini-2.5-flash')
+  })
+
+  it('pings a model from the row, ignores a second click while it is running, and shows the result in the drawer', async () => {
+    let release: (value: unknown) => void = () => {}
+    const pending = new Promise(resolve => { release = resolve })
+    const calls: unknown[][] = []
+    const previous = apiFetchMock.getMockImplementation()
+    apiFetchMock.mockImplementation(async (url: string, options?: unknown) => {
+      if (url === '/api/models/1/test') {
+        calls.push([url, options])
+        return pending
+      }
+      return previous?.(url)
+    })
+
+    renderPage()
+    await flush()
+
+    const test = container.querySelector('button[data-test="1"]') as HTMLButtonElement
+    expect(test).toBeTruthy()
+    await act(async () => { test.click() })
+    await act(async () => { test.click() })
+    expect(calls).toEqual([['/api/models/1/test', { method: 'POST' }]])
+    expect(container.textContent).not.toContain('Request sample')
+    expect(container.textContent).toContain('Testing')
+
+    await act(async () => {
+      release({ success: true, modelId: 'gemini-2.5-flash', platform: 'google', latencyMs: 321, snippet: 'pong' })
+      await pending
+    })
+    await flush()
+    expect(container.textContent).toContain('Working · 321 ms')
+
+    const gemini = [...container.querySelectorAll('tr')].find(row => row.textContent?.includes('Gemini 2.5 Flash'))
+    await act(async () => { gemini!.click() })
+    expect(container.textContent).toContain('google / gemini-2.5-flash')
+    expect(container.textContent).toContain('Reply: pong')
+  })
+
+  it('shows a readable failure from the drawer test button', async () => {
+    const previous = apiFetchMock.getMockImplementation()
+    apiFetchMock.mockImplementation(async (url: string) => {
+      if (url === '/api/models/4/test') {
+        const err = new Error('Groq API error 429: quota') as Error & { status?: number }
+        err.status = 429
+        throw err
+      }
+      return previous?.(url)
+    })
+
+    renderPage()
+    await flush()
+    const llama = [...container.querySelectorAll('tr')].find(row => row.textContent?.includes('Llama 3.3 70B'))
+    await act(async () => { llama!.click() })
+    const test = container.querySelector('button[data-test="drawer-4"]') as HTMLButtonElement
+    await act(async () => { test.click() })
+    await flush()
+    expect(container.textContent).toContain('Groq API error 429: quota')
+    expect(container.textContent).toContain('HTTP 429')
   })
 
   it('can include keyless providers from the scope toggle', async () => {

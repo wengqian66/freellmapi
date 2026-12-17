@@ -1571,7 +1571,7 @@
     "metricReliability": "Reliability",
     "metricContext": "Context",
     "tableTitle": "Model matrix",
-    "tableSubtitle": "Click a header to sort and a row for details. Copy pastes platform:model_id, ready for a request model field.",
+    "tableSubtitle": "Click a header to sort and a row for details. Copy pastes platform:model_id. Test pings that model with your saved keys.",
     "colModel": "Model",
     "colStatus": "Status",
     "colCapabilities": "Capabilities",
@@ -1657,6 +1657,15 @@
     "tipContext": "Context",
     "tipLatency": "Observed latency",
     "tipSuccess": "Success rate",
+    "test": "Test",
+    "testing": "Testing…",
+    "testAria": "Test {name}",
+    "testWorking": "Working · {latency}",
+    "testRouted": "{platform} / {model}",
+    "testFailed": "Not working",
+    "testHttp": "{message} (HTTP {status})",
+    "testWait": "Please wait {seconds}s before testing this model again.",
+    "testSnippetLabel": "Reply",
     "footer": "Sources: /api/keys, /api/fallback, /api/fallback/routing, /api/analytics/by-model, /api/fallback/rate-limit-usage. Routing scores are live 0–1 values; a small sample is only a hint. The catalog does not include public benchmarks such as MMLU or SWE-bench."
   }
 }

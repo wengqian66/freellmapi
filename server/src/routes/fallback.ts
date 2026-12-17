@@ -21,6 +21,7 @@ import { parseModelScope, scopeAllows } from '../lib/model-scope.js';
 import { getQuotaOutlook } from '../services/quota-outlook.js';
 import { getDecisionRoutingStatus, setDecisionRoutingSettings } from '../services/routing-decision.js';
 import { reasoningControlFor } from '../lib/reasoning-control.js';
+import { maxTokensCapFor } from '../lib/sampling-params.js';
 
 export const fallbackRouter = Router();
 
@@ -337,6 +338,10 @@ fallbackRouter.get('/', (req: Request, res: Response) => {
       // Reasoning knobs this exact model is known to honor (#2028); absent when
       // none are, so the Playground sends no reasoning fields for it.
       reasoning: reasoningControlFor(r.platform, r.model_id),
+      // This platform's own max_tokens ceiling (sampling-params), or null when
+      // it accepts whatever the client asks for. The Model Hub sample uses it
+      // so a copied body does not ask for more than the upstream rejects.
+      maxTokensCap: maxTokensCapFor(r.platform) ?? null,
       // 'discovered' (#1348): fetched from a built-in provider's /models because
       // the catalog carries none for it. Routes like a catalog row.
       source: r.platform === 'custom' || r.key_id != null

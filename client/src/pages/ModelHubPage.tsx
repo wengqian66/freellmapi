@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { CircleAlert, Loader2, RefreshCw, Search } from 'lucide-react'
 import { PageHeader } from '@/components/page-header'
-import { ModelDrawer, StatusBadge } from '@/components/model-hub/model-drawer'
+import { ModelDrawer, ModelTestFeedback, StatusBadge } from '@/components/model-hub/model-drawer'
 import { RankBars } from '@/components/model-hub/rank-bars'
 import { ScatterPlot } from '@/components/model-hub/scatter-plot'
 import { Button } from '@/components/ui/button'
@@ -37,6 +37,14 @@ import {
   type HubSortKey,
 } from '@/lib/model-hub'
 import { type RateLimitUsageData, type RoutingData } from '@/lib/routing'
+import {
+  modelHubTestViewFromBody,
+  modelHubTestViewFromError,
+  modelTestStartDecision,
+  MODEL_TEST_MIN_INTERVAL_MS,
+  type ModelHubTestRun,
+} from '@/lib/model-hub-test'
+import { nowMs } from '@/lib/test-models'
 import { toast } from '@/lib/toast'
 import type { SortState } from '@/lib/table-sort'
 import { cn } from '@/lib/utils'
@@ -89,6 +97,9 @@ export default function ModelHubPage() {
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [hoverId, setHoverId] = useState<number | null>(null)
   const [tip, setTip] = useState<{ row: HubModel; x: number; y: number } | null>(null)
+  const [tests, setTests] = useState<Record<number, ModelHubTestRun>>({})
+  const inFlight = useRef(new Set<number>())
+  const testedAt = useRef(new Map<number, number>())
 
   const snapshot = useMemo(() => buildModelHub({
     keys: keysQ.data,
@@ -157,6 +168,37 @@ export default function ModelHubPage() {
     const copied = await copyText(row.pinned)
     if (copied) toast.success(t('modelHub.copied', { value: row.pinned }))
     else toast.error(t('modelHub.copyFailed'))
+  }
+
+  function runTest(row: HubModel) {
+    const decision = modelTestStartDecision({
+      inFlight: inFlight.current.has(row.id),
+      lastStartedAt: testedAt.current.get(row.id) ?? null,
+      now: nowMs(),
+      minIntervalMs: MODEL_TEST_MIN_INTERVAL_MS,
+    })
+    if (decision.action === 'ignore') return
+    if (decision.action === 'wait') {
+      setTests(prev => ({
+        ...prev,
+        [row.id]: { phase: 'idle', view: { kind: 'wait', seconds: decision.seconds } },
+      }))
+      return
+    }
+    const startedAt = nowMs()
+    inFlight.current.add(row.id)
+    testedAt.current.set(row.id, startedAt)
+    setTests(prev => ({ ...prev, [row.id]: { phase: 'loading', view: null } }))
+    void (async () => {
+      try {
+        const body = await apiFetch<unknown>(`/api/models/${row.id}/test`, { method: 'POST' })
+        setTests(prev => ({ ...prev, [row.id]: { phase: 'idle', view: modelHubTestViewFromBody(body) } }))
+      } catch (err) {
+        setTests(prev => ({ ...prev, [row.id]: { phase: 'idle', view: modelHubTestViewFromError(err) } }))
+      } finally {
+        inFlight.current.delete(row.id)
+      }
+    })()
   }
 
   const sortState: SortState<HubSortKey> = sort
@@ -434,16 +476,35 @@ export default function ModelHubPage() {
                         </TableCell>
                         <TableCell className="text-end tabular-nums text-muted-foreground">{limitText(row, t)}</TableCell>
                         <TableCell>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            data-copy={row.pinned}
-                            title={t('modelHub.copyTitle', { id: row.pinned })}
-                            onClick={event => { event.stopPropagation(); void copyPinned(row) }}
-                          >
-                            {t('modelHub.copy')}
-                          </Button>
+                          <div className="flex flex-col items-start gap-1">
+                            <div className="flex items-center gap-1">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                data-copy={row.pinned}
+                                title={t('modelHub.copyTitle', { id: row.pinned })}
+                                onClick={event => { event.stopPropagation(); void copyPinned(row) }}
+                              >
+                                {t('modelHub.copy')}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                data-test={row.id}
+                                aria-label={t('modelHub.testAria', { name: row.name })}
+                                aria-busy={tests[row.id]?.phase === 'loading' || undefined}
+                                disabled={tests[row.id]?.phase === 'loading'}
+                                title={t('modelHub.testAria', { name: row.name })}
+                                onClick={event => { event.stopPropagation(); runTest(row) }}
+                              >
+                                {tests[row.id]?.phase === 'loading' ? <Loader2 className="animate-spin" /> : null}
+                                {tests[row.id]?.phase === 'loading' ? t('modelHub.testing') : t('modelHub.test')}
+                              </Button>
+                            </div>
+                            <ModelTestFeedback run={tests[row.id]} compact />
+                          </div>
                         </TableCell>
                       </TableRow>
                     ))}
@@ -457,7 +518,14 @@ export default function ModelHubPage() {
         </>
       )}
 
-      {selected && <ModelDrawer model={selected} onClose={closeDrawer} />}
+      {selected && (
+        <ModelDrawer
+          model={selected}
+          testRun={tests[selected.id]}
+          onTest={runTest}
+          onClose={closeDrawer}
+        />
+      )}
       {tip && <HubTooltip row={tip.row} x={tip.x} y={tip.y} />}
     </div>
   )

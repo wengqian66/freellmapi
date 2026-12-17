@@ -41,8 +41,13 @@ export interface HubCatalogRow {
   sizeLabel?: string | null
   supportsVision?: boolean
   supportsTools?: boolean
-  reasoning?: { efforts?: readonly string[] | null } | null
+  reasoning?: {
+    efforts?: readonly string[] | null
+    thinkingBudget?: { min?: number | null; max?: number | null } | null
+  } | null
   contextWindow?: number | null
+  /** Provider output ceiling from the server's sampling policy, when one exists. */
+  maxTokensCap?: number | null
   intelligenceRank?: number | null
   speedRank?: number | null
   rpmLimit?: number | null
@@ -111,6 +116,10 @@ export interface HubModel {
   vision: boolean
   tools: boolean
   reasoningEfforts: string[] | null
+  /** Published thinking-budget ceiling, when this model honors one. */
+  thinkingBudgetMax: number | null
+  /** Upstream max_tokens ceiling for this provider, when the server knows one. */
+  maxTokensCap: number | null
   context: number | null
   tier: string
   intelRank: number | null
@@ -310,6 +319,8 @@ export function buildModelHub(input: {
       vision: row.supportsVision === true,
       tools: row.supportsTools === true,
       reasoningEfforts: efforts.length ? efforts : null,
+      thinkingBudgetMax: num(row.reasoning?.thinkingBudget?.max),
+      maxTokensCap: num(row.maxTokensCap),
       context: num(row.contextWindow),
       tier: row.sizeLabel || '',
       intelRank: num(row.intelligenceRank),
@@ -489,12 +500,83 @@ export function sortHubModels(rows: readonly HubModel[], key: HubSortKey, direct
   })
 }
 
-export function postmanRequestBody(pinned: string): string {
+// Sample max_tokens for the copied chat-completions body.
+//
+// The catalog has no output-limit column (the server learns ceilings only
+// after a rejection). What each fallback row already carries is the context
+// window, the reasoning control (efforts, and a thinking-budget range when
+// the model honors one), and — from the server's sampling policy — the
+// provider's own max_tokens ceiling. This sizes the sample from those, and
+// falls back to the historical 1500 when none of them say otherwise.
+//
+// Reasoning traces count against max_tokens (Gemini's maxOutputTokens
+// includes thoughts; OpenAI-compatible reasoning models do the same). A
+// 1500 cap is often spent before any visible answer, so those models get a
+// larger sample. A small context window cannot hold that sample: the value
+// stays inside the window after the short prompt, and a small window gets a
+// fraction of itself rather than the whole thing. The provider ceiling, when
+// the server sent one, wins over both.
+const FALLBACK_MAX_TOKENS = 1500
+const REASONING_MAX_TOKENS = 4096
+const ABSOLUTE_MAX_TOKENS = 8192
+const MIN_MAX_TOKENS = 16
+const PROMPT_RESERVE_TOKENS = 256
+const ANSWER_RESERVE_TOKENS = 512
+const SMALL_CONTEXT_TOKENS = 8192
+
+export interface MaxTokensInput {
+  context?: number | null
+  reasoningEfforts?: readonly string[] | null
+  thinkingBudgetMax?: number | null
+  maxTokensCap?: number | null
+}
+
+function positiveInt(value: number | null | undefined): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null
+  return Math.round(value)
+}
+
+/** max_tokens for one model's copied request. Always a positive integer. */
+export function suggestedMaxTokens(input: MaxTokensInput): number {
+  const context = positiveInt(input.context)
+  const thinkingMax = positiveInt(input.thinkingBudgetMax)
+  const providerCap = positiveInt(input.maxTokensCap)
+  const reasoning = (input.reasoningEfforts ?? []).some(effort => typeof effort === 'string' && effort.length > 0)
+
+  let tokens = FALLBACK_MAX_TOKENS
+  if (reasoning) {
+    // Cover a published thinking ceiling plus a short answer, but stop at
+    // the reasoning sample so a 24k budget does not become a 24k request.
+    // No published ceiling (gpt-oss) gets the reasoning sample outright.
+    tokens = thinkingMax == null
+      ? REASONING_MAX_TOKENS
+      : Math.min(REASONING_MAX_TOKENS, Math.max(FALLBACK_MAX_TOKENS, thinkingMax + ANSWER_RESERVE_TOKENS))
+  }
+
+  if (context != null) {
+    const room = Math.max(MIN_MAX_TOKENS, context - PROMPT_RESERVE_TOKENS)
+    tokens = Math.min(tokens, room)
+    if (context <= SMALL_CONTEXT_TOKENS) {
+      tokens = Math.min(tokens, Math.max(MIN_MAX_TOKENS, Math.floor(context / 4)))
+    }
+  }
+
+  if (providerCap != null) tokens = Math.min(tokens, providerCap)
+  return Math.min(ABSOLUTE_MAX_TOKENS, Math.max(MIN_MAX_TOKENS, tokens))
+}
+
+export function postmanRequestBody(pinned: string, maxTokens: number = FALLBACK_MAX_TOKENS): string {
+  const tokens = positiveInt(maxTokens) ?? FALLBACK_MAX_TOKENS
   return JSON.stringify({
     model: pinned,
     messages: [{ role: 'user', content: 'Reply with the single word: pong' }],
-    max_tokens: 1500,
+    max_tokens: Math.min(ABSOLUTE_MAX_TOKENS, Math.max(MIN_MAX_TOKENS, tokens)),
   }, null, 2)
+}
+
+/** The request body and the copy button share this string. */
+export function postmanRequestBodyFor(model: MaxTokensInput & { pinned: string }): string {
+  return postmanRequestBody(model.pinned, suggestedMaxTokens(model))
 }
 
 export function formatHubPercent(value: number | null): string {

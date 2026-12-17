@@ -350,6 +350,8 @@ describe('Model Provider Actions API', () => {
       expect(testRes.status).toBe(200);
       expect(testRes.body.success).toBe(true);
       expect(testRes.body.modelId).toBe(modelId);
+      expect(testRes.body.platform).toBe('groq');
+      expect(testRes.body.snippet).toBe('pong');
       expect(typeof testRes.body.latencyMs).toBe('number');
       expect(chatSpy).toHaveBeenCalledWith(
         'test-key-groq-secret',
@@ -403,6 +405,8 @@ describe('Model Provider Actions API', () => {
 
       const testRes = await post(app, `/api/models/${modelDbId}/test`);
       expect(testRes.body.success).toBe(true);
+      expect(testRes.body.platform).toBe('groq');
+      expect(testRes.body.snippet).toBe('The user said ping');
     });
 
     it('enforces 5-second server throttle and returns 429', async () => {

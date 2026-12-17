@@ -1571,7 +1571,7 @@
     "metricReliability": "Reliability",
     "metricContext": "Context",
     "tableTitle": "Model matrix",
-    "tableSubtitle": "Click a header to sort and a row for details. Copy pastes platform:model_id, ready for a request model field.",
+    "tableSubtitle": "點擊表頭排序，點擊列查看詳情。複製按鈕複製廠商:模型 ID。測試會用已儲存的金鑰對該模型發一次短請求。",
     "colModel": "Model",
     "colStatus": "Status",
     "colCapabilities": "Capabilities",
@@ -1657,6 +1657,15 @@
     "tipContext": "Context",
     "tipLatency": "Observed latency",
     "tipSuccess": "Success rate",
+    "test": "測試",
+    "testing": "測試中…",
+    "testAria": "測試 {name}",
+    "testWorking": "可用 · {latency}",
+    "testRouted": "{platform} / {model}",
+    "testFailed": "不可用",
+    "testHttp": "{message}（HTTP {status}）",
+    "testWait": "請等待 {seconds} 秒後再測試此模型。",
+    "testSnippetLabel": "回覆",
     "footer": "Sources: /api/keys, /api/fallback, /api/fallback/routing, /api/analytics/by-model, /api/fallback/rate-limit-usage. Routing scores are live 0–1 values; a small sample is only a hint. The catalog does not include public benchmarks such as MMLU or SWE-bench."
   }
 }
