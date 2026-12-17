@@ -194,6 +194,96 @@ describe('ModelHubPage', () => {
     expect(container.textContent).toContain('HTTP 429')
   })
 
+  it('filters models by a custom profile, badges membership, and tests auto:name', async () => {
+    const previous = apiFetchMock.getMockImplementation()
+    apiFetchMock.mockImplementation(async (url: string, options?: unknown) => {
+      if (url === '/api/profiles') {
+        return [
+          { id: 1, name: 'Default', emoji: '⭐', color: '#6366f1', type: 'default', routing_strategy: null, enabled_model_ids: [1, 4, 5] },
+          { id: 9, name: 'strong', emoji: '🧠', color: '#7c3aed', type: 'custom', routing_strategy: 'smartest', enabled_model_ids: [1] },
+          { id: 10, name: 'quick', emoji: '⚡', color: '#f59e0b', type: 'custom', routing_strategy: 'fastest', enabled_model_ids: [4] },
+        ]
+      }
+      if (url === '/api/profiles/9/test') {
+        return {
+          success: true,
+          requestedModel: 'auto:strong',
+          modelId: 'upstream/selected',
+          platform: 'groq',
+          latencyMs: 210,
+          httpStatus: 200,
+          snippet: 'pong',
+        }
+      }
+      return previous?.(url, options)
+    })
+
+    renderPage()
+    await flush()
+
+    expect(container.querySelector('[data-profile-filter="all"]')).toBeTruthy()
+    expect(container.querySelector('[data-profile-filter="1"]')).toBeNull()
+    expect(container.textContent).toContain('auto:strong')
+    expect(container.querySelector('[data-profile-filter="9"]')?.textContent).toContain('Smartest')
+    expect(container.querySelector('[data-profile-filter="10"]')?.textContent).toContain('Fastest')
+    const gemini = [...container.querySelectorAll('tr')].find(row => row.textContent?.includes('Gemini 2.5 Flash'))
+    const llama = [...container.querySelectorAll('tr')].find(row => row.textContent?.includes('Llama 3.3 70B'))
+    expect(gemini?.querySelector('[data-profile-badge="9"]')?.textContent).toContain('strong')
+    expect(llama?.querySelector('[data-profile-badge="10"]')?.textContent).toContain('quick')
+    expect(gemini?.querySelector('[data-profile-badge="1"]')).toBeNull()
+
+    const strong = container.querySelector('[data-profile-filter="9"]') as HTMLButtonElement
+    await act(async () => { strong.click() })
+    expect(container.querySelector('table')?.textContent).toContain('Gemini 2.5 Flash')
+    expect(container.querySelector('table')?.textContent).not.toContain('Llama 3.3 70B')
+
+    const test = container.querySelector('[data-profile-test="9"]') as HTMLButtonElement
+    await act(async () => { test.click() })
+    await flush()
+    expect(apiFetchMock).toHaveBeenCalledWith('/api/profiles/9/test', { method: 'POST' })
+    expect(container.textContent).toContain('HTTP 200')
+    expect(container.textContent).toContain('210 ms')
+    expect(container.textContent).toContain('groq / upstream/selected')
+    expect(container.textContent).toContain('Reply: pong')
+
+    const reset = [...container.querySelectorAll('button')].find(button => button.textContent === 'Reset filters')
+    await act(async () => { reset!.click() })
+    expect(container.querySelector('table')?.textContent).toContain('Llama 3.3 70B')
+  })
+
+  it('shows the upstream model when a virtual-router ping fails', async () => {
+    const previous = apiFetchMock.getMockImplementation()
+    apiFetchMock.mockImplementation(async (url: string, options?: unknown) => {
+      if (url === '/api/profiles') {
+        return [
+          { id: 9, name: 'strong', emoji: '🧠', color: '#7c3aed', type: 'custom', routing_strategy: 'smartest', enabled_model_ids: [1] },
+        ]
+      }
+      if (url === '/api/profiles/9/test') {
+        return {
+          success: false,
+          requestedModel: 'auto:strong',
+          modelId: 'gemini-2.5-flash',
+          platform: 'google',
+          latencyMs: 54,
+          httpStatus: 400,
+          error: 'Google API error 400: API key not valid',
+        }
+      }
+      return previous?.(url, options)
+    })
+
+    renderPage()
+    await flush()
+    const test = container.querySelector('[data-profile-test="9"]') as HTMLButtonElement
+    await act(async () => { test.click() })
+    await flush()
+    expect(container.textContent).toContain('HTTP 400')
+    expect(container.textContent).toContain('54 ms')
+    expect(container.textContent).toContain('google / gemini-2.5-flash')
+    expect(container.textContent).toContain('API key not valid')
+  })
+
   it('can include keyless providers from the scope toggle', async () => {
     renderPage()
     await flush()

@@ -20,7 +20,35 @@ describe('modelHubTestViewFromBody', () => {
       modelId: 'gemini-2.5-flash',
       platform: 'google',
       snippet: 'pong',
+      httpStatus: null,
     })
+  })
+
+  it('keeps the HTTP status and routed model a virtual-router ping reports', () => {
+    expect(modelHubTestViewFromBody({
+      success: true,
+      requestedModel: 'auto:strong',
+      modelId: 'upstream/selected',
+      platform: 'groq',
+      latencyMs: 210,
+      httpStatus: 200,
+      snippet: 'pong',
+    })).toMatchObject({
+      kind: 'success',
+      modelId: 'upstream/selected',
+      platform: 'groq',
+      latencyMs: 210,
+      httpStatus: 200,
+      snippet: 'pong',
+    })
+    expect(modelHubTestViewFromBody({
+      success: false,
+      modelId: 'llama',
+      platform: 'groq',
+      latencyMs: 40,
+      error: 'quota',
+      httpStatus: 429,
+    })).toMatchObject({ kind: 'failure', message: 'quota', httpStatus: 429, modelId: 'llama' })
   })
 
   it('reads a failed ping without inventing a snippet', () => {

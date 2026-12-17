@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { CircleAlert, Loader2, RefreshCw, Search } from 'lucide-react'
 import { PageHeader } from '@/components/page-header'
 import { ModelDrawer, ModelTestFeedback, StatusBadge } from '@/components/model-hub/model-drawer'
+import { ProfileBadge, ProfileFilterBar } from '@/components/model-hub/profile-bar'
 import { RankBars } from '@/components/model-hub/rank-bars'
 import { ScatterPlot } from '@/components/model-hub/scatter-plot'
 import { Button } from '@/components/ui/button'
@@ -44,6 +45,7 @@ import {
   MODEL_TEST_MIN_INTERVAL_MS,
   type ModelHubTestRun,
 } from '@/lib/model-hub-test'
+import { hubProfileViews, profilesForModel, type HubProfileRecord } from '@/lib/model-hub-profiles'
 import { nowMs } from '@/lib/test-models'
 import { toast } from '@/lib/toast'
 import type { SortState } from '@/lib/table-sort'
@@ -84,6 +86,10 @@ export default function ModelHubPage() {
     queryKey: ['fallback', 'rate-limit-usage'],
     queryFn: () => apiFetch('/api/fallback/rate-limit-usage'),
   })
+  const profilesQ = useQuery<HubProfileRecord[]>({
+    queryKey: ['profiles'],
+    queryFn: () => apiFetch('/api/profiles'),
+  })
 
   const [scope, setScope] = useState<HubScope>('configured')
   const [providers, setProviders] = useState<string[] | null>(null)
@@ -92,14 +98,18 @@ export default function ModelHubPage() {
   const [hideSafety, setHideSafety] = useState(true)
   const [ctx, setCtx] = useState(0)
   const [search, setSearch] = useState('')
+  const [profileId, setProfileId] = useState<number | null>(null)
   const [metric, setMetric] = useState<HubMetric>('score')
   const [sort, setSort] = useState<{ column: HubSortKey; direction: 'asc' | 'desc' }>({ column: 'score', direction: 'desc' })
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [hoverId, setHoverId] = useState<number | null>(null)
   const [tip, setTip] = useState<{ row: HubModel; x: number; y: number } | null>(null)
   const [tests, setTests] = useState<Record<number, ModelHubTestRun>>({})
+  const [profileTests, setProfileTests] = useState<Record<number, ModelHubTestRun>>({})
   const inFlight = useRef(new Set<number>())
   const testedAt = useRef(new Map<number, number>())
+  const profileInFlight = useRef(new Set<number>())
+  const profileTestedAt = useRef(new Map<number, number>())
 
   const snapshot = useMemo(() => buildModelHub({
     keys: keysQ.data,
@@ -109,24 +119,32 @@ export default function ModelHubPage() {
     rateLimits: rateQ.data?.rows,
   }), [keysQ.data, catalogQ.data, routingQ.data, analyticsQ.data, rateQ.data])
 
+  const profileViews = useMemo(() => hubProfileViews(profilesQ.data), [profilesQ.data])
+  const selectedProfile = profileId == null ? null : profileViews.find(profile => profile.id === profileId) ?? null
+  const profileModelIds = useMemo(
+    () => selectedProfile ? new Set(selectedProfile.enabledModelIds) : null,
+    [selectedProfile],
+  )
+
   const scoped = useMemo(() => modelsInScope(snapshot.rows, scope), [snapshot.rows, scope])
   const chips = useMemo(() => providerChips(scoped), [scoped])
   const visible = useMemo(() => filterHubModels(snapshot.rows, {
-    scope, providers, vision, tools, hideSafety, ctx, search,
-  }), [snapshot.rows, scope, providers, vision, tools, hideSafety, ctx, search])
+    scope, providers, vision, tools, hideSafety, ctx, search, profileModelIds,
+  }), [snapshot.rows, scope, providers, vision, tools, hideSafety, ctx, search, profileModelIds])
   const sorted = useMemo(() => sortHubModels(visible, sort.column, sort.direction), [visible, sort])
   const selected = snapshot.rows.find(row => row.id === selectedId) ?? null
   const closeDrawer = useCallback(() => setSelectedId(null), [])
 
   const loading = !keysQ.data || !catalogQ.data
   const failed = loading && (keysQ.isError || catalogQ.isError)
-  const refreshing = keysQ.isFetching || catalogQ.isFetching || routingQ.isFetching || analyticsQ.isFetching || rateQ.isFetching
-  const updatedAt = Math.max(keysQ.dataUpdatedAt, catalogQ.dataUpdatedAt, routingQ.dataUpdatedAt, analyticsQ.dataUpdatedAt, rateQ.dataUpdatedAt)
+  const refreshing = keysQ.isFetching || catalogQ.isFetching || routingQ.isFetching || analyticsQ.isFetching || rateQ.isFetching || profilesQ.isFetching
+  const updatedAt = Math.max(keysQ.dataUpdatedAt, catalogQ.dataUpdatedAt, routingQ.dataUpdatedAt, analyticsQ.dataUpdatedAt, rateQ.dataUpdatedAt, profilesQ.dataUpdatedAt)
 
   function refresh() {
     void queryClient.invalidateQueries({ queryKey: ['keys'] })
     void queryClient.invalidateQueries({ queryKey: ['fallback'] })
     void queryClient.invalidateQueries({ queryKey: ['analytics', 'by-model', '30d'] })
+    void queryClient.invalidateQueries({ queryKey: ['profiles'] })
   }
 
   function resetFilters() {
@@ -136,6 +154,7 @@ export default function ModelHubPage() {
     setHideSafety(true)
     setCtx(0)
     setSearch('')
+    setProfileId(null)
   }
 
   function toggleSort(column: HubSortKey) {
@@ -201,6 +220,37 @@ export default function ModelHubPage() {
     })()
   }
 
+  function runProfileTest(profile: { id: number }) {
+    const decision = modelTestStartDecision({
+      inFlight: profileInFlight.current.has(profile.id),
+      lastStartedAt: profileTestedAt.current.get(profile.id) ?? null,
+      now: nowMs(),
+      minIntervalMs: MODEL_TEST_MIN_INTERVAL_MS,
+    })
+    if (decision.action === 'ignore') return
+    if (decision.action === 'wait') {
+      setProfileTests(prev => ({
+        ...prev,
+        [profile.id]: { phase: 'idle', view: { kind: 'wait', seconds: decision.seconds } },
+      }))
+      return
+    }
+    const startedAt = nowMs()
+    profileInFlight.current.add(profile.id)
+    profileTestedAt.current.set(profile.id, startedAt)
+    setProfileTests(prev => ({ ...prev, [profile.id]: { phase: 'loading', view: null } }))
+    void (async () => {
+      try {
+        const body = await apiFetch<unknown>(`/api/profiles/${profile.id}/test`, { method: 'POST' })
+        setProfileTests(prev => ({ ...prev, [profile.id]: { phase: 'idle', view: modelHubTestViewFromBody(body) } }))
+      } catch (err) {
+        setProfileTests(prev => ({ ...prev, [profile.id]: { phase: 'idle', view: modelHubTestViewFromError(err) } }))
+      } finally {
+        profileInFlight.current.delete(profile.id)
+      }
+    })()
+  }
+
   const sortState: SortState<HubSortKey> = sort
   const legendPlatforms = [...new Set(visible.map(row => row.platform))]
 
@@ -241,6 +291,13 @@ export default function ModelHubPage() {
         <HubSkeleton />
       ) : (
         <>
+          <ProfileFilterBar
+            profiles={profileViews}
+            selectedId={selectedProfile?.id ?? null}
+            tests={profileTests}
+            onSelect={setProfileId}
+            onTest={runProfileTest}
+          />
           <section aria-label={t('modelHub.title')} className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
             <Kpi
               label={t('modelHub.kpiHealthy')}
@@ -454,6 +511,7 @@ export default function ModelHubPage() {
                               {row.platform}{row.keyless ? ` · ${t('modelHub.keyless')}` : ''}
                             </span>
                             <span className="truncate font-mono text-[11px] text-muted-foreground" title={row.pinned}>{row.pinned}</span>
+                            <ProfileBadges modelId={row.id} profiles={profileViews} />
                           </div>
                         </TableCell>
                         <TableCell><StatusBadge status={row.status} label={t(statusLabelKey(row.status))} /></TableCell>
@@ -522,11 +580,12 @@ export default function ModelHubPage() {
         <ModelDrawer
           model={selected}
           testRun={tests[selected.id]}
+          profiles={profilesForModel(selected.id, profileViews)}
           onTest={runTest}
           onClose={closeDrawer}
         />
       )}
-      {tip && <HubTooltip row={tip.row} x={tip.x} y={tip.y} />}
+      {tip && <HubTooltip row={tip.row} profiles={profilesForModel(tip.row.id, profileViews)} x={tip.x} y={tip.y} />}
     </div>
   )
 }
@@ -599,6 +658,16 @@ function FilterToggle({ pressed, onClick, children }: { pressed: boolean; onClic
   )
 }
 
+function ProfileBadges({ modelId, profiles }: { modelId: number; profiles: ReturnType<typeof hubProfileViews> }) {
+  const badges = profilesForModel(modelId, profiles)
+  if (badges.length === 0) return null
+  return (
+    <span className="mt-1 flex flex-wrap gap-1">
+      {badges.map(profile => <ProfileBadge key={profile.id} profile={profile} />)}
+    </span>
+  )
+}
+
 function Meter({ value }: { value: number | null }) {
   if (value === null) return <span className="text-muted-foreground">—</span>
   const width = Math.round(Math.max(0, Math.min(1, value)) * 100)
@@ -616,7 +685,7 @@ function Cap({ children }: { children: string }) {
   return <span className="rounded-full border bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">{children}</span>
 }
 
-function HubTooltip({ row, x, y }: { row: HubModel; x: number; y: number }) {
+function HubTooltip({ row, profiles, x, y }: { row: HubModel; profiles: ReturnType<typeof profilesForModel>; x: number; y: number }) {
   const { t } = useI18n()
   const left = Math.min(Math.max(8, x + 14), window.innerWidth - 248)
   const top = Math.min(Math.max(8, y + 14), window.innerHeight - 220)
@@ -634,6 +703,11 @@ function HubTooltip({ row, x, y }: { row: HubModel; x: number; y: number }) {
   return createPortal(
     <div role="tooltip" className="pointer-events-none fixed z-[60] w-56 rounded-lg border bg-popover p-2.5 text-xs text-popover-foreground shadow-lg" style={{ left, top }}>
       <p className="mb-1 font-medium">{row.name}</p>
+      {profiles.length > 0 && (
+        <p className="mb-1.5 flex flex-wrap gap-1">
+          {profiles.map(profile => <ProfileBadge key={profile.id} profile={profile} />)}
+        </p>
+      )}
       {pairs.map(([label, value]) => (
         <p key={label} className="flex justify-between gap-3 text-muted-foreground">
           <span>{label}</span>

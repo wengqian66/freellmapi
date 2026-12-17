@@ -14,6 +14,8 @@ import {
   type HubStatusKey,
 } from '@/lib/model-hub'
 import { type ModelHubTestRun } from '@/lib/model-hub-test'
+import { type HubProfileView } from '@/lib/model-hub-profiles'
+import { ProfileBadge } from '@/components/model-hub/profile-bar'
 import { toast } from '@/lib/toast'
 import { cn } from '@/lib/utils'
 
@@ -30,11 +32,13 @@ const STATUS_CLASS: Record<HubStatusKey, string> = {
 export function ModelDrawer({
   model,
   testRun,
+  profiles = [],
   onTest,
   onClose,
 }: {
   model: HubModel
   testRun: ModelHubTestRun | undefined
+  profiles?: readonly HubProfileView[]
   onTest: (model: HubModel) => void
   onClose: () => void
 }) {
@@ -84,6 +88,7 @@ export function ModelDrawer({
                 {model.platform} · {model.keyless ? t('modelHub.keyless') : t('modelHub.configured')}
               </span>
               <StatusBadge status={model.status} label={t(statusLabelKey(model.status))} />
+              {profiles.map(profile => <ProfileBadge key={profile.id} profile={profile} />)}
             </div>
           </div>
           <button
